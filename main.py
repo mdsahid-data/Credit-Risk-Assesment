@@ -1,74 +1,44 @@
-from fastapi import FastAPI
-from pydantic import BaseModel
-import pandas as pd
-import joblib
-from contextlib import asynccontextmanager
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+# main.py
+# Runs the whole project step by step.
+# How to run (from the main project folder):  python main.py
 
-ml_model = {} 
+from src import config
+from src.data_cleaning import clean_data
+from src.data_loader import load_data, save_clean_data, split_data
+from src.evaluate import evaluate_model
+from src.train import choose_threshold, compare_models, train_final_model, tune_xgboost
+from src.utils import get_logger, save_model
 
-
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-
-    # Load the saved dictionary
-    artifact = joblib.load(
-        "credit_risk_Assesment_model.pkl"
-    )
-
-    # Extract actual model and threshold
-    ml_model["model"] = artifact["model"]
-    ml_model["threshold"] = float(artifact["threshold"])
-
-    print("Model loaded successfully!")
-    print("Threshold:", ml_model["threshold"])
-    print("Model type:", type(ml_model["model"]))
-
-    yield
-
-    ml_model.clear()
+logger = get_logger("main")
 
 
+def main():
+    logger.info("Project started")
 
-app = FastAPI(lifespan=lifespan)
+    # 1. load and clean the data
+    df = load_data()
+    df = clean_data(df)
+    save_clean_data(df)
+
+    # 2. split into train and test
+    X_train, X_test, y_train, y_test = split_data(df)
+
+    # 3. compare models, then tune the best one (XGBoost)
+    compare_models(X_train, y_train)
+    best_model = tune_xgboost(X_train, y_train)
+
+    # 4. choose threshold and train the final model
+    threshold = choose_threshold(best_model, X_train, y_train)
+    final_model = train_final_model(best_model, X_train, y_train)
+
+    # 5. check the final model on test data
+    evaluate_model(final_model, X_test, y_test, threshold)
+
+    # 6. save the model together with the threshold
+    save_model({"model": final_model, "threshold": threshold}, config.MODEL_PATH)
+    logger.info(f"Model saved to {config.MODEL_PATH}")
+    logger.info("Project finished")
 
 
-#The only columns that user will see and provide inputs.
-class LoanApplication(BaseModel): #Pydantic Model (Validation)
-    person_age: int
-    person_income: float
-    person_home_ownership: str
-    person_emp_length: float
-    loan_intent: str
-    loan_grade: str
-    loan_amnt: float
-    loan_int_rate: float
-    loan_percent_income: float
-    cb_person_default_on_file: str
-    cb_person_cred_hist_length: int
-
-
-@app.post("/predict")
-def predict(data: LoanApplication):
-
-    if "model" not in ml_model:
-        return {"error": "Model is not loaded"}
-
-    input_df = pd.DataFrame([data.model_dump()])
-
-    probability = float(
-        ml_model["model"].predict_proba(input_df)[0, 1]
-    )
-
-    threshold = ml_model["threshold"]
-
-    prediction = int(probability >= threshold)
-
-    return {
-        "default_probability": probability,
-        "default_prediction": prediction,
-        "threshold": threshold,
-        "Result": "High Risk" if prediction == 1 else "Low Risk"
-    }
-app.mount("/", StaticFiles(directory="static", html=True), name="static")
+if __name__ == "__main__":
+    main()
